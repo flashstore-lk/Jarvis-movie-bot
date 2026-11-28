@@ -9,7 +9,25 @@ const CINESUBZ_HOST = "cinesubz.net";
 function isCineSubzMovieUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname.toLowerCase() === CINESUBZ_HOST && url.pathname.startsWith("/movies/");
+    return url.protocol === "https:"
+      && url.hostname.toLowerCase() === CINESUBZ_HOST
+      && !url.username
+      && !url.password
+      && url.pathname.startsWith("/movies/");
+  } catch {
+    return false;
+  }
+}
+
+// Only accept the resolver URL shape returned by CineSubz info responses.
+function isCineSubzResolverUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:"
+      && url.hostname.toLowerCase() === CINESUBZ_HOST
+      && !url.username
+      && !url.password
+      && /^\/api-[a-z0-9_-]+\/[a-z0-9_-]+\/?$/i.test(url.pathname);
   } catch {
     return false;
   }
@@ -71,10 +89,18 @@ function numericRating(value: unknown): string | undefined {
 }
 function isAdult(value: JsonRecord): boolean {
   if (value.adult === true) return true;
-  const badge = asString(value.badge);
-  const type = asString(value.type);
-  const age = asString(value.ageRating || value.certification);
-  return /\b(adult|18\+|xxx|r18)\b/i.test(`${badge} ${type} ${age}`);
+  const genres = Array.isArray(value.genres)
+    ? value.genres.map(entry => typeof entry === "string" ? entry : asString(asRecord(entry).name))
+    : typeof value.genres === "string" ? [value.genres] : [];
+  const labels = [
+    asString(value.badge),
+    asString(value.type),
+    asString(value.ageRating),
+    asString(value.certification),
+    asString(value.contentRating),
+    ...genres
+  ].filter(Boolean).join(" ");
+  return /(?:\badult\b|\b18\s*\+|\b18\s*plus\b|\bxxx\b|\br18\+?(?=\W|$)|\bnc[- ]?17\b|\berotic\b|\bporn(?:ographic)?\b)/i.test(labels);
 }
 
 async function cinesubzRequest<T>(endpoint: string, params: Record<string, string>): Promise<T> {
@@ -180,7 +206,7 @@ function mapCineSubzInfo(raw: unknown, fallbackUrl: string): MovieResult | null 
   const data = asRecord(root.data);
   const info = Object.keys(data).length ? data : root;
   const title = asString(info.title || info.name);
-  if (!title || isAdult(info)) return null;
+  if (!title || isAdult(root) || isAdult(info)) return null;
 
   const castValue = info.cast;
   const cast = Array.isArray(castValue)
@@ -292,30 +318,65 @@ export class CineSubzTMDBMediaProvider implements MediaProvider {
     return tv ? tmdbDetails(String(tv.id), "tv") : null;
   }
 
+  // Read quality choices from the info endpoint. These are resolver URLs,
+  // not final media URLs, so the worker never receives a webpage URL.
   async getAuthorizedLinks(movieUrl: string): Promise<Array<{ label: string; url: string }>> {
     if (!isCineSubzMovieUrl(movieUrl)) return [];
+
+    const response = await cinesubzRequest<unknown>("info", { url: movieUrl });
+    const root = asRecord(response);
+    const data = asRecord(root.data);
+    const info = Object.keys(data).length ? data : root;
+    if (isAdult(root) || isAdult(info)) return [];
+
+    const rawLinks = Array.isArray(info.downloadLinks)
+      ? info.downloadLinks
+      : Array.isArray(root.downloadLinks) ? root.downloadLinks : [];
+
+    return rawLinks.map((raw, index) => {
+      const item = asRecord(raw);
+      const resolverUrl = asString(item.link || item.url);
+      const label = asString(item.info || item.quality || item.label) || `Quality ${index + 1}`;
+      return { label: label.slice(0, 160), url: resolverUrl };
+    }).filter(item => isCineSubzResolverUrl(item.url)).slice(0, 8);
+  }
+
+  // Resolve only the quality selected by the user. Signed URLs can expire,
+  // so resolution happens immediately before the worker is dispatched.
+  async resolveDownloadLink(resolverUrl: string, qualityLabel: string): Promise<Array<{ label: string; url: string }>> {
+    if (!isCineSubzResolverUrl(resolverUrl)) {
+      throw new Error("Invalid CineSubz quality link.");
+    }
+
     const response = await cinesubzRequest<unknown>("download", {
-      url: movieUrl,
+      url: resolverUrl,
       type: "movie"
     });
     const root = asRecord(response);
     const data = asRecord(root.data);
     if (data.success === false) {
-      throw new Error(asString(data.message) || "CineSubz did not return download links.");
+      throw new Error(asString(data.message) || "CineSubz could not resolve this quality.");
     }
+
     const rawLinks = Array.isArray(data.dl_links)
       ? data.dl_links
       : Array.isArray(data.downloadLinks) ? data.downloadLinks : [];
-    return rawLinks.map((raw, index) => {
+    const resolved = rawLinks.map(raw => {
       const item = asRecord(raw);
-      const url = asString(item.url || item.link);
-      const type = asString(item.type);
-      const id = asString(item.id);
+      const url = asString(item.url);
+      const sourceType = asString(item.type);
       return {
-        label: [type, id && id !== String(index + 1) ? id : ""].filter(Boolean).join(" · ") || `Download ${index + 1}`,
+        label: sourceType && !/^direct$/i.test(sourceType)
+          ? `${qualityLabel} · ${sourceType}`.slice(0, 180)
+          : qualityLabel.slice(0, 180),
         url
       };
     }).filter(item => /^https:\/\//i.test(item.url)).slice(0, 8);
+
+    if (!resolved.length) {
+      throw new Error("CineSubz did not return a direct media URL for this quality.");
+    }
+    return resolved;
   }
 }
 

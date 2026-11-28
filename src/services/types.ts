@@ -27,4 +27,5 @@ export interface MediaProvider {
   getTvDetails(tvId: string): Promise<MovieResult | null>;
   getByImdbId(imdbId: string): Promise<MovieResult | null>;
   getAuthorizedLinks(movieId: string): Promise<Array<{ label: string; url: string }>>;
+  resolveDownloadLink(url: string, qualityLabel: string): Promise<Array<{ label: string; url: string }>>;
 }
