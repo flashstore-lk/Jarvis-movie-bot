@@ -7,7 +7,10 @@ This update restores CineSubz-only movie search for `.mv` and `.movie`, connects
 - `.mv <movie name>` and `.movie <movie name>` search the CineSubz API only.
 - Search results are mapped from `data.movies[]` (`title`, `url`, `type`, `image`, `rating`, `badge`).
 - Reply to a result number to load the CineSubz info endpoint.
-- The movie details flow calls the CineSubz download resolver and displays its returned HTTPS links as quality/options.
+- The movie details flow reads `data.downloadLinks[]` from the CineSubz `info` response and displays each `info` value as a quality option.
+- The `link` value is retained as a provider resolver URL. Only after the user replies with a quality number does the bot call the CineSubz `download` endpoint with that resolver URL.
+- The direct HTTPS URL returned in `data.dl_links[]` is then sent to the GitHub Actions worker. This avoids passing a movie page or resolver page to the file downloader and reduces the chance of an expiring signed URL going stale before selection.
+- The adult-content filter rejects adult labels and genres including `18+`, `NC-17`, `R18+`, `XXX`, and adult/erotic/pornographic labels.
 - No TMDB fallback is used for `.mv` or `.movie`.
 - TMDB remains in use for `.tv`, `.id`, `.popular`, `.trending`, `.top`, and `.upcoming`.
 
@@ -52,4 +55,4 @@ A GitHub workflow dispatch only means the job was queued; final WhatsApp deliver
 
 ## 6. Runtime handling
 
-The worker validates HTTPS sources, rejects private-network destinations, checks media responses, uses temporary runner storage, and sends files through the authenticated Railway endpoint. It removes its temporary workspace when the job ends. The bot records job state in Supabase. The existing adult-content filter and group Owner/Admin download permission checks are retained.
+The worker validates HTTPS sources, rejects private-network destinations, checks media responses, uses temporary runner storage, and sends files through the authenticated Railway endpoint. It removes its temporary workspace when the job ends. The bot records job state in Supabase. The adult-content filter rejects adult-labelled search results and details (including `18+` genres), and group Owner/Admin download permission checks remain enabled.
