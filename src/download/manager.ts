@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { env } from "../config/env";
 import { createDownloadJob, updateDownloadJob } from "../database/supabase";
+import { mediaProvider } from "../services/media-provider";
 
 export interface DownloadOption {
   label: string;
@@ -73,13 +74,27 @@ export async function queueDownload(jid: string, requestedBy: string, selection:
       : [item.options[index - 1]];
   }
 
+  // The saved options are CineSubz resolver pages. Resolve only the
+  // selected quality now so temporary signed URLs are fresh for the worker.
+  const resolvedOptions: DownloadOption[] = [];
+  for (const option of options) {
+    const resolved = await mediaProvider.resolveDownloadLink(option.url, option.label);
+    resolvedOptions.push(...resolved);
+  }
+  const safeResolvedOptions = resolvedOptions
+    .filter(option => /^https:\/\//i.test(option.url))
+    .slice(0, 8);
+  if (!safeResolvedOptions.length) {
+    throw new Error("තෝරාගත් quality එකට direct media link එකක් ලැබුණේ නැහැ.");
+  }
+
   const jobId = randomUUID();
   await createDownloadJob({
     jobId,
     jid,
     requestedBy,
     title: item.title,
-    totalFiles: options.length
+    totalFiles: safeResolvedOptions.length
   });
 
   const payload = {
@@ -87,7 +102,7 @@ export async function queueDownload(jid: string, requestedBy: string, selection:
     targetJid: jid,
     requestedBy,
     title: item.title,
-    links: options
+    links: safeResolvedOptions
   };
 
   const endpoint = `https://api.github.com/repos/${env.githubRepository}/actions/workflows/${encodeURIComponent(env.downloadWorkflow)}/dispatches`;
