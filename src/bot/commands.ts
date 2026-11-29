@@ -151,14 +151,11 @@ function formatDetails(movie: MovieResult, downloadLinks: Array<{ label: string;
 }
 
 async function sendDetails(sock: WASocket, jid: string, movie: MovieResult) {
-  let downloadLinks: Array<{ label: string; url: string }> = [];
-  if (movie.mediaType !== "tv" && movie.sourceProvider === "cinesubz" && movie.sourceUrl) {
-    try {
-      downloadLinks = await mediaProvider.getAuthorizedLinks(movie.sourceUrl);
-    } catch (error) {
-      console.warn("[CineSubz] Download link resolution failed:", error);
-    }
-  }
+  // Info response already contains the quality resolver URLs. Reuse them:
+  // do not make a second CineSubz request just to render the quality list.
+  const downloadLinks = movie.mediaType !== "tv" && movie.sourceProvider === "cinesubz"
+    ? (movie.downloadLinks || [])
+    : [];
 
   const caption = formatDetails(movie, downloadLinks);
   let sent: Awaited<ReturnType<typeof safeSendMessage>> | undefined;
@@ -205,7 +202,8 @@ async function runSearch(sock: WASocket, jid: string, query: string, type: "movi
     const results = type === "tv"
       ? await mediaProvider.searchTv(clean, 1)
       : await mediaProvider.search(clean, 1);
-    await recordSearch({ jid, query: `${type}:${clean}`, resultCount: results.length });
+    void recordSearch({ jid, query: `${type}:${clean}`, resultCount: results.length })
+      .catch(error => console.warn("[Search] Analytics save failed:", error));
     if (!results.length) {
       await safeSendText(sock, jid, "Result එකක් හමු වුණේ නැහැ.");
       return;
@@ -331,13 +329,23 @@ async function selectReply(sock: WASocket, jid: string, quotedId: string, answer
   try {
     const details = selected.mediaType === "tv"
       ? await mediaProvider.getTvDetails(selected.id)
-      : await mediaProvider.getDetails(selected.id);
+      : await mediaProvider.getDetails(selected.sourceUrl || selected.id);
     if (!details) {
       await safeSendText(sock, jid, "Details ලබාගැනීමට නොහැකි වුණා.");
       return;
     }
+    // Keep reliable search-result fields when the info endpoint omits them.
+    const mergedDetails: MovieResult = {
+      ...details,
+      sourceUrl: details.sourceUrl || selected.sourceUrl,
+      posterUrl: details.posterUrl || selected.posterUrl,
+      rating: details.rating || selected.rating,
+      sourceBadge: details.sourceBadge || selected.sourceBadge,
+      sourceProvider: details.sourceProvider || selected.sourceProvider,
+      mediaType: details.mediaType || selected.mediaType
+    };
     clearPendingSelection(jid);
-    await sendDetails(sock, jid, details);
+    await sendDetails(sock, jid, mergedDetails);
   } catch (error) {
     console.error("[Details] Failed:", error);
     await safeSendText(sock, jid, "Details ලබාගැනීමේදී දෝෂයක් ඇතිවුණා.");
