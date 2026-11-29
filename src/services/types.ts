@@ -17,6 +17,7 @@ export interface MovieResult {
   directors?: string[];
   cast?: string[];
   subtitleBy?: string;
+  downloadLinks?: Array<{ label: string; url: string }>;
 }
 
 export interface MediaProvider {

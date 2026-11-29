@@ -103,6 +103,18 @@ function isAdult(value: JsonRecord): boolean {
   return /(?:\badult\b|\b18\s*\+|\b18\s*plus\b|\bxxx\b|\br18\+?(?=\W|$)|\bnc[- ]?17\b|\berotic\b|\bporn(?:ographic)?\b)/i.test(labels);
 }
 
+function mapCineSubzDownloadLinks(info: JsonRecord, root: JsonRecord): Array<{ label: string; url: string }> {
+  const rawLinks = Array.isArray(info.downloadLinks)
+    ? info.downloadLinks
+    : Array.isArray(root.downloadLinks) ? root.downloadLinks : [];
+  return rawLinks.map((raw, index) => {
+    const item = asRecord(raw);
+    const url = asString(item.link || item.url);
+    const label = asString(item.info || item.quality || item.label) || `Quality ${index + 1}`;
+    return { label: label.slice(0, 160), url };
+  }).filter(item => isCineSubzResolverUrl(item.url)).slice(0, 8);
+}
+
 async function cinesubzRequest<T>(endpoint: string, params: Record<string, string>): Promise<T> {
   if (!env.mochiApiKey) throw new Error("MOCHI_API_KEY is not configured in Railway.");
   const url = new URL(`${CINE_SUBZ_API}/${endpoint}`);
@@ -241,7 +253,8 @@ function mapCineSubzInfo(raw: unknown, fallbackUrl: string): MovieResult | null 
     countries: asStringArray(info.country ? [info.country] : info.countries),
     directors: asStringArray(info.director ? [info.director] : info.directors),
     cast,
-    subtitleBy: asString(info.subtitleBy) || undefined
+    subtitleBy: asString(info.subtitleBy) || undefined,
+    downloadLinks: mapCineSubzDownloadLinks(info, root)
   };
 }
 
@@ -322,23 +335,12 @@ export class CineSubzTMDBMediaProvider implements MediaProvider {
   // not final media URLs, so the worker never receives a webpage URL.
   async getAuthorizedLinks(movieUrl: string): Promise<Array<{ label: string; url: string }>> {
     if (!isCineSubzMovieUrl(movieUrl)) return [];
-
     const response = await cinesubzRequest<unknown>("info", { url: movieUrl });
     const root = asRecord(response);
     const data = asRecord(root.data);
     const info = Object.keys(data).length ? data : root;
     if (isAdult(root) || isAdult(info)) return [];
-
-    const rawLinks = Array.isArray(info.downloadLinks)
-      ? info.downloadLinks
-      : Array.isArray(root.downloadLinks) ? root.downloadLinks : [];
-
-    return rawLinks.map((raw, index) => {
-      const item = asRecord(raw);
-      const resolverUrl = asString(item.link || item.url);
-      const label = asString(item.info || item.quality || item.label) || `Quality ${index + 1}`;
-      return { label: label.slice(0, 160), url: resolverUrl };
-    }).filter(item => isCineSubzResolverUrl(item.url)).slice(0, 8);
+    return mapCineSubzDownloadLinks(info, root);
   }
 
   // Resolve only the quality selected by the user. Signed URLs can expire,
@@ -363,15 +365,18 @@ export class CineSubzTMDBMediaProvider implements MediaProvider {
       : Array.isArray(data.downloadLinks) ? data.downloadLinks : [];
     const resolved = rawLinks.map(raw => {
       const item = asRecord(raw);
+      if (asString(item.type).toLowerCase() !== "direct") return null;
       const url = asString(item.url);
-      const sourceType = asString(item.type);
-      return {
-        label: sourceType && !/^direct$/i.test(sourceType)
-          ? `${qualityLabel} · ${sourceType}`.slice(0, 180)
-          : qualityLabel.slice(0, 180),
-        url
-      };
-    }).filter(item => /^https:\/\//i.test(item.url)).slice(0, 8);
+      return { label: qualityLabel.slice(0, 180), url };
+    }).filter((item): item is { label: string; url: string } => {
+      if (!item || !/^https:\/\//i.test(item.url)) return false;
+      try {
+        const parsed = new URL(item.url);
+        return !parsed.username && !parsed.password;
+      } catch {
+        return false;
+      }
+    }).slice(0, 8);
 
     if (!resolved.length) {
       throw new Error("CineSubz did not return a direct media URL for this quality.");
