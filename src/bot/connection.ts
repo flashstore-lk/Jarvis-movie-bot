@@ -50,23 +50,15 @@ type ConnectionState =
 // --------------------------------------------------
 
 let currentSocket: WASocket | null = null;
-
 let connectionState: ConnectionState = "idle";
-
 let latestQr: string | null = null;
-
 let reconnectTimer: NodeJS.Timeout | null = null;
-
 let reconnectDelay = 2000;
-
 let stopped = false;
 let connecting = false;
 let pairingRequestInProgress = false;
-
 let socketGeneration = 0;
-
 let authCleanupPromise: Promise<void> | null = null;
-
 let linkAttemptActive = false;
 let confirmationSent = false;
 
@@ -75,7 +67,6 @@ const AUTH_DIR = env.authDir || "/app/auth_info";
 const PAIRING_READY_TIMEOUT = 60000;
 const PAIRING_SETTLE_DELAY = 3000;
 
-// Processing reaction settings
 const PROCESSING_REACTION = "⏳";
 const PROCESSING_DELAY = 1000;
 
@@ -182,43 +173,94 @@ function getJidType(jid: string): string {
   return jid.split("@").pop() || "unknown";
 }
 
-
-function normalizeComparableJid(value: string | null | undefined): string {
+function normalizeComparableJid(
+  value: string | null | undefined
+): string {
   if (!value) return "";
-  const clean = value.trim().toLowerCase().replace(/:\d+(?=@)/, "");
+
+  const clean = value
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+(?=@)/, "");
+
   if (!clean) return "";
+
   if (clean.includes("@")) return clean;
-  if (/^\d{8,16}$/.test(clean)) return `${clean}@s.whatsapp.net`;
+
+  if (/^\d{8,16}$/.test(clean)) {
+    return `${clean}@s.whatsapp.net`;
+  }
+
   return clean;
 }
 
-function sameAccountJid(left: string | null | undefined, right: string | null | undefined): boolean {
+function sameAccountJid(
+  left: string | null | undefined,
+  right: string | null | undefined
+): boolean {
   const a = normalizeComparableJid(left);
   const b = normalizeComparableJid(right);
+
   if (!a || !b) return false;
   if (a === b) return true;
-  const aPhone = a.endsWith("@s.whatsapp.net") ? a.split("@")[0] : "";
-  const bPhone = b.endsWith("@s.whatsapp.net") ? b.split("@")[0] : "";
+
+  const aPhone = a.endsWith("@s.whatsapp.net")
+    ? a.split("@")[0]
+    : "";
+
+  const bPhone = b.endsWith("@s.whatsapp.net")
+    ? b.split("@")[0]
+    : "";
+
   return Boolean(aPhone && bPhone && aPhone === bPhone);
 }
 
-function isOwnAccountChat(sock: WASocket, messageKey: WAMessageKey): boolean {
+function isOwnAccountChat(
+  sock: WASocket,
+  messageKey: WAMessageKey
+): boolean {
   const extendedKey = messageKey as WAMessageKey & {
     remoteJidAlt?: string;
     participantAlt?: string;
   };
-  const user = sock.user as (typeof sock.user & { lid?: string }) | undefined;
-  const ownIds = [user?.id, user?.lid].filter((value): value is string => Boolean(value));
-  const chatIds = [messageKey.remoteJid, extendedKey.remoteJidAlt]
-    .filter((value): value is string => Boolean(value));
-  return ownIds.some((ownId) => chatIds.some((chatId) => sameAccountJid(ownId, chatId)));
+
+  const user = sock.user as
+    | (typeof sock.user & { lid?: string })
+    | undefined;
+
+  const ownIds = [
+    user?.id,
+    user?.lid
+  ].filter((value): value is string => Boolean(value));
+
+  const chatIds = [
+    messageKey.remoteJid,
+    extendedKey.remoteJidAlt
+  ].filter((value): value is string => Boolean(value));
+
+  return ownIds.some(ownId =>
+    chatIds.some(chatId =>
+      sameAccountJid(ownId, chatId)
+    )
+  );
 }
 
-function chooseSenderJid(primary?: string | null, alternate?: string | null): string {
-  const candidates = [primary, alternate].filter((value): value is string => Boolean(value));
-  return candidates.find((value) => normalizeComparableJid(value).endsWith("@s.whatsapp.net"))
-    || candidates[0]
-    || "";
+function chooseSenderJid(
+  primary?: string | null,
+  alternate?: string | null
+): string {
+  const candidates = [
+    primary,
+    alternate
+  ].filter((value): value is string => Boolean(value));
+
+  return (
+    candidates.find(value =>
+      normalizeComparableJid(value).endsWith("@s.whatsapp.net")
+    ) ||
+    candidates[0] ||
+    ""
+  );
 }
 
 function getCommandLabel(body: string): string {
@@ -229,6 +271,26 @@ function getCommandLabel(body: string): string {
   }
 
   return trimmed.split(/\s+/)[0].slice(0, 20);
+}
+
+// --------------------------------------------------
+// DOWNLOAD DESTINATION VALIDATION
+// --------------------------------------------------
+
+/**
+ * Supports WhatsApp phone JIDs, group JIDs and LID JIDs.
+ *
+ * LID values are accepted as LID addresses.
+ * They are not converted into phone-number JIDs.
+ */
+function isValidDownloadJid(jid: string): boolean {
+  const clean = jid.trim();
+
+  return (
+    /^\d{8,16}@s\.whatsapp\.net$/.test(clean) ||
+    /^\d{5,25}-\d{5,25}@g\.us$/.test(clean) ||
+    /^\d{5,25}@lid$/.test(clean)
+  );
 }
 
 // --------------------------------------------------
@@ -881,45 +943,80 @@ async function connect(): Promise<void> {
             remoteJidAlt?: string;
             participantAlt?: string;
           };
+
           const isGroup = jid.endsWith("@g.us");
-          const isBroadcast = jid.endsWith("@broadcast") || jid === "status@broadcast";
+
+          const isBroadcast =
+            jid.endsWith("@broadcast") ||
+            jid === "status@broadcast";
+
           const ownChat = isOwnAccountChat(sock, msg.key);
+
           const body =
             msg.message.conversation ||
             msg.message.extendedTextMessage?.text ||
             "";
+
           const trimmedBody = body.trim();
-          const chatMode = (await getBotSetting("chat_mode") || "public").toLowerCase();
+
+          const chatMode = (
+            await getBotSetting("chat_mode") || "public"
+          ).toLowerCase();
 
           if (isBroadcast) {
-            console.log("[Messages] Ignored: broadcast/status message.");
+            console.log(
+              "[Messages] Ignored: broadcast/status message."
+            );
+
             continue;
           }
 
           let senderJid = "";
+
           if (isGroup) {
             if (fromMe) {
-              console.log("[Messages] Ignored outgoing group message.");
+              console.log(
+                "[Messages] Ignored outgoing group message."
+              );
+
               continue;
             }
+
             if (chatMode !== "group") {
-              console.log(`[Messages] Ignored group message in ${chatMode} mode.`);
+              console.log(
+                `[Messages] Ignored group message in ${chatMode} mode.`
+              );
+
               continue;
             }
-            senderJid = chooseSenderJid(msg.key.participant, extendedKey.participantAlt);
+
+            senderJid = chooseSenderJid(
+              msg.key.participant,
+              extendedKey.participantAlt
+            );
+
             if (!senderJid) {
-              console.log("[Messages] Ignored group message without participant identity.");
+              console.log(
+                "[Messages] Ignored group message without participant identity."
+              );
+
               continue;
             }
           } else {
             // Messages sent by the linked account are accepted only in its own Self-Chat.
             if (fromMe && !ownChat) {
-              console.log("[Messages] Ignored outgoing message outside Self-Chat.");
+              console.log(
+                "[Messages] Ignored outgoing message outside Self-Chat."
+              );
+
               continue;
             }
 
             if (chatMode === "private" && !ownChat) {
-              console.log("[Messages] Ignored message: private mode allows Self-Chat only.");
+              console.log(
+                "[Messages] Ignored message: private mode allows Self-Chat only."
+              );
+
               continue;
             }
 
@@ -927,20 +1024,29 @@ async function connect(): Promise<void> {
             const ownerControlInGroupMode =
               chatMode === "group" &&
               ownChat &&
-              /^\.settings(?:\\s|$)/i.test(trimmedBody);
+              /^\.settings(?:\s|$)/i.test(trimmedBody);
 
             if (chatMode === "group" && !ownerControlInGroupMode) {
-              console.log("[Messages] Ignored private message in group mode.");
+              console.log(
+                "[Messages] Ignored private message in group mode."
+              );
+
               continue;
             }
 
             senderJid = ownChat
               ? sock.user?.id || jid
-              : chooseSenderJid(msg.key.participant, extendedKey.participantAlt) || jid;
+              : chooseSenderJid(
+                  msg.key.participant,
+                  extendedKey.participantAlt
+                ) || jid;
           }
 
           if (!trimmedBody) {
-            console.warn("[Messages] Ignored: no supported text body.");
+            console.warn(
+              "[Messages] Ignored: no supported text body."
+            );
+
             continue;
           }
 
@@ -961,7 +1067,6 @@ async function connect(): Promise<void> {
           // EXTRACT QUOTED MESSAGE ID
           // ----------------------------------------
 
-          // Fix: Convert null to undefined.
           const quotedMessageId =
             msg.message.extendedTextMessage
               ?.contextInfo?.stanzaId ?? undefined;
@@ -978,13 +1083,20 @@ async function connect(): Promise<void> {
           // ----------------------------------------
 
           const autoReadEnabled =
-            (await getBotSetting("auto_read") || "off").toLowerCase() === "on";
-          const autoTypingEnabled =
-            (await getBotSetting("auto_typing") || "on").toLowerCase() === "on";
-          const autoReactEnabled =
-            (await getBotSetting("auto_react") || "on").toLowerCase() === "on";
+            (
+              await getBotSetting("auto_read") || "off"
+            ).toLowerCase() === "on";
 
-          // Mark incoming messages as read only when explicitly enabled.
+          const autoTypingEnabled =
+            (
+              await getBotSetting("auto_typing") || "on"
+            ).toLowerCase() === "on";
+
+          const autoReactEnabled =
+            (
+              await getBotSetting("auto_react") || "on"
+            ).toLowerCase() === "on";
+
           if (autoReadEnabled && !fromMe) {
             try {
               await sock.readMessages([msg.key]);
@@ -996,11 +1108,15 @@ async function connect(): Promise<void> {
             }
           }
 
-          // Show the composing indicator while the bot handles the message.
           let typingStarted = false;
+
           if (autoTypingEnabled) {
             try {
-              await sock.sendPresenceUpdate("composing", jid);
+              await sock.sendPresenceUpdate(
+                "composing",
+                jid
+              );
+
               typingStarted = true;
             } catch (error) {
               console.warn(
@@ -1011,7 +1127,11 @@ async function connect(): Promise<void> {
           }
 
           const reactionAdded = autoReactEnabled
-            ? await addProcessingReaction(sock, jid, msg.key)
+            ? await addProcessingReaction(
+                sock,
+                jid,
+                msg.key
+              )
             : false;
 
           try {
@@ -1049,7 +1169,10 @@ async function connect(): Promise<void> {
           } finally {
             if (typingStarted) {
               try {
-                await sock.sendPresenceUpdate("paused", jid);
+                await sock.sendPresenceUpdate(
+                  "paused",
+                  jid
+                );
               } catch (error) {
                 console.warn(
                   "[Auto Typing] Could not clear composing presence:",
@@ -1096,8 +1219,14 @@ async function connect(): Promise<void> {
   }
 }
 
+// --------------------------------------------------
+// WORKER DOWNLOAD DELIVERY
+// --------------------------------------------------
 
-/** Send one validated worker-delivered file through the active Baileys session. */
+/**
+ * Send one validated worker-delivered file through
+ * the active Baileys session.
+ */
 export async function sendDownloadedDocument(
   jid: string,
   file: Buffer,
@@ -1106,23 +1235,86 @@ export async function sendDownloadedDocument(
   caption: string
 ): Promise<void> {
   if (!currentSocket || connectionState !== "open") {
-    throw new Error("WhatsApp is not connected; the file cannot be delivered right now.");
+    throw new Error(
+      "WhatsApp is not connected; the file cannot be delivered right now."
+    );
   }
-  if (!jid.endsWith("@s.whatsapp.net") && !jid.endsWith("@g.us")) {
-    throw new Error("Unsupported WhatsApp destination.");
+
+  const targetJid = jid.trim();
+
+  if (!isValidDownloadJid(targetJid)) {
+    throw new Error(
+      `Unsupported WhatsApp destination type: ${getJidType(targetJid)}`
+    );
   }
-  await safeSendMessage(currentSocket, jid, {
-    document: file,
-    mimetype,
-    fileName,
-    caption
-  });
+
+  if (!Buffer.isBuffer(file) || file.length === 0) {
+    throw new Error(
+      "Invalid or empty download file."
+    );
+  }
+
+  const maxBytes = 70 * 1024 * 1024;
+
+  if (file.length > maxBytes) {
+    throw new Error(
+      "Downloaded file exceeds the 70 MB delivery limit."
+    );
+  }
+
+  const safeFileName = fileName
+    .replace(/[\\/\0\r\n]/g, "_")
+    .slice(0, 180) || "jarvis-media.bin";
+
+  const safeMimeType = mimetype
+    .slice(0, 120) || "application/octet-stream";
+
+  const safeCaption = caption.slice(0, 900);
+
+  console.log(
+    `[Download Delivery] Sending document to destination type=${getJidType(targetJid)}, bytes=${file.length}`
+  );
+
+  await safeSendMessage(
+    currentSocket,
+    targetJid,
+    {
+      document: file,
+      mimetype: safeMimeType,
+      fileName: safeFileName,
+      caption: safeCaption
+    }
+  );
+
+  console.log(
+    `[Download Delivery] Document sent successfully to destination type=${getJidType(targetJid)}`
+  );
 }
 
-
-export async function sendDownloadStatusText(jid: string, text: string): Promise<void> {
+/**
+ * Send a download job status notification.
+ */
+export async function sendDownloadStatusText(
+  jid: string,
+  text: string
+): Promise<void> {
   if (!currentSocket || connectionState !== "open") {
-    throw new Error("WhatsApp is not connected; status message could not be sent.");
+    throw new Error(
+      "WhatsApp is not connected; status message could not be sent."
+    );
   }
-  await safeSendText(currentSocket, jid, text);
+
+  const targetJid = jid.trim();
+
+  if (!isValidDownloadJid(targetJid)) {
+    throw new Error(
+      `Unsupported WhatsApp destination type: ${getJidType(targetJid)}`
+    );
+  }
+
+  await safeSendText(
+    currentSocket,
+    targetJid,
+    text.slice(0, 900)
+  );
 }
