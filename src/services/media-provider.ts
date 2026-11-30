@@ -136,39 +136,19 @@ function isCineSubzMovieUrl(value: string): boolean {
   }
 }
 
-// Validate CineSubz resolver URLs without accepting other websites.
+// Accept CineSubz resolver URLs without enforcing
+// a specific resolver path structure.
 function isCineSubzResolverUrl(value: string): boolean {
   try {
     const url = new URL(value);
     const hostname = url.hostname.toLowerCase().replace(/^www\./, "");
 
-    if (
-      url.protocol !== "https:" ||
-      hostname !== CINESUBZ_HOST ||
-      url.username ||
-      url.password ||
-      url.port
-    ) {
-      return false;
-    }
-
-    const segments = url.pathname.split("/").filter(Boolean);
-
-    if (segments.length !== 2) return false;
-
-    let apiSegment: string;
-    let idSegment: string;
-
-    try {
-      apiSegment = decodeURIComponent(segments[0]);
-      idSegment = decodeURIComponent(segments[1]);
-    } catch {
-      return false;
-    }
-
     return (
-      /^api-[a-z0-9][a-z0-9._~-]*$/i.test(apiSegment) &&
-      /^[a-z0-9][a-z0-9._~-]*$/i.test(idSegment)
+      url.protocol === "https:" &&
+      hostname === CINESUBZ_HOST &&
+      !url.username &&
+      !url.password &&
+      !url.port
     );
   } catch {
     return false;
@@ -781,21 +761,26 @@ export class CineSubzTMDBMediaProvider
         (
           item
         ): item is { label: string; url: string } => {
-          if (!item || !/^https:\/\//i.test(item.url)) {
-            return false;
-          }
+          if (!item) return false;
 
           try {
             const parsed = new URL(item.url);
 
             return (
+              parsed.protocol === "https:" &&
               !parsed.username &&
-              !parsed.password
+              !parsed.password &&
+              parsed.hostname.toLowerCase().endsWith(
+                ".r2.cloudflarestorage.com"
+              )
             );
           } catch {
             return false;
           }
         }
+      )
+      .filter((item, index, array) =>
+        array.findIndex(other => other.url === item.url) === index
       )
       .slice(0, 8);
 
