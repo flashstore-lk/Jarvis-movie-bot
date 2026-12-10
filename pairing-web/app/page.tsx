@@ -5,7 +5,7 @@ import { QRCodeSVG } from "qrcode.react";
 
 type Movie = {
   id: string; title: string; year?: number; overview?: string; rating?: string;
-  posterUrl?: string; sourceUrl?: string; sourceBadge?: string;
+  posterUrl?: string; sourceUrl?: string; sourceBadge?: string; ageRating?: string;
 };
 type Quality = { label: string; url: string };
 type Destination = { id: string; label: string; wa_jid: string; is_default: boolean };
