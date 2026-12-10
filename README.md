@@ -1,108 +1,51 @@
+# J.A.R.V.I.S. Movie Console
 
-# J.A.R.V.I.S. WhatsApp Movie Bot
+Private CineSubz movie search and WhatsApp delivery console.
 
-WhatsApp bot starter built with:
+## Architecture
 
-- Node.js
-- TypeScript
-- Baileys
-- Supabase
-- Express
-- Docker
+- **Vercel:** Next.js website, protected by HTTP Basic Authentication.
+- **Supabase:** destination settings, durable download queue, job history, pairing status, and encrypted Baileys auth records.
+- **GitHub Actions:** a separate Worker repository (`masterhub206-wq/jarvis-worker`) performs one delivery run per queued movie job.
+- **WhatsApp:** pairing and website-initiated media delivery only. Incoming text commands are not part of this application.
 
-## Requirements
+## Deploy the website
 
-- Node.js 20+
-- Supabase project
-- Persistent Node.js hosting
+1. Upload this repository to `flashstore-lk/Jarvis-movie-bot`.
+2. In Vercel, import that repository and set **Root Directory** to `pairing-web`.
+3. Add the server-side environment variables from `.env.example` in Vercel. Use a long unique `SITE_PASSWORD`.
+4. Add the Supabase schema by running `supabase/schema.sql` in the Supabase SQL Editor.
+5. Deploy the website.
 
-## Installation
+## Required server-side environment variables
 
-Install dependencies:
+- `SITE_USER` and `SITE_PASSWORD`: protect the private website and its API routes.
+- `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`: server-side database access only.
+- `SESSION_SECRET`: the same 32-byte Base64 or 64-character hex key used in the Worker repository; Vercel uses it to encrypt optional pairing-code phone numbers before storing them in Supabase.
+- `MOCHI_API_KEY`: CineSubz API access key.
+- `WORKER_GITHUB_TOKEN`: fine-grained GitHub token authorized for the Worker repository with Actions write access.
+- `WORKER_REPOSITORY`: defaults to `masterhub206-wq/jarvis-worker`.
+- `WORKER_BRANCH`: defaults to `main`.
+- `WORKER_DELIVERY_WORKFLOW`: defaults to `deliver.yml`.
+- `WORKER_PAIRING_WORKFLOW`: defaults to `pair.yml`.
+
+Do not add service-role keys, GitHub tokens, encryption keys, phone numbers, or WhatsApp session data to browser code, screenshots, or Git commits.
+
+## Current implementation notes
+
+- Movie title searches use the CineSubz provider only.
+- IMDb identifiers are submitted to the CineSubz search endpoint; there is no TMDB movie-catalog fallback.
+- Available delivery qualities are 360p, 480p, 720p, and 1080p.
+- The queue is serialized through Supabase RPC functions so only one worker owns the WhatsApp delivery lease at a time.
+- WhatsApp pairing and delivery are performed by the separate Worker repository. The Worker workflow files and runner implementation must be deployed before pairing or delivery can succeed.
+- GitHub-hosted runners have finite runtime and disk limits; very large media files may fail and must be reported as failed jobs.
+
+## Local development
 
 ```bash
+cd pairing-web
 npm install
-```
-
-Create your environment file:
-
-```bash
-cp .env.example .env
-```
-
-Configure your environment variables.
-
-Run TypeScript checks:
-
-```bash
-npm run typecheck
-```
-
-Build:
-
-```bash
-npm run build
-```
-
-Start:
-
-```bash
-npm start
-```
-
-Development:
-
-```bash
 npm run dev
 ```
 
-## Supabase
-
-Run the SQL in:
-
-supabase/schema.sql
-
-Use the Supabase service role key only
-as a server-side environment variable.
-
-Never upload real secrets to GitHub.
-
-## WhatsApp
-
-The first connection displays a QR code
-in the server logs.
-
-Scan it using a separate test account.
-
-Persist the auth_info directory between
-restarts.
-
-## Dashboard
-
-Open:
-
-/admin
-
-The dashboard uses HTTP Basic Authentication.
-Use HTTPS and a strong password.
-
-## CineSubz integration
-
-Set `MOCHI_API_KEY` as a private Railway environment variable.
-Movie search and movie details use CineSubz only. TV search and movie
-discovery commands continue to use TMDB. Authorized download requests
-are dispatched to the GitHub Actions worker, validated and processed in
-temporary runner storage, then delivered by the existing Railway
-Baileys session. See `DOWNLOAD-SYSTEM-SETUP.md` for the required Railway
-variables, GitHub Actions secrets, and Supabase migration.
-
-`TMDB_API_KEY` remains required for TV search and discovery commands.
-The adult-content filter remains enabled.
-
-## Important
-
-Baileys is an unofficial WhatsApp Web integration.
-Review WhatsApp's terms and account risks before use.
-
-Only connect media providers and distribute
-content when you have the required permission.
+Use only test destinations and authorized media sources while validating the workflow.
