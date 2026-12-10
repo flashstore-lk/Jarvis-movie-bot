@@ -1,54 +1,14 @@
 import { NextResponse } from "next/server";
-
+import { requireSupabase } from "../../../../lib/supabase";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
 export async function GET() {
-  const baseUrl =
-    process.env.RAILWAY_API_URL?.replace(/\/+$/, "");
-
-  const token = process.env.PAIRING_API_TOKEN;
-
-  if (!baseUrl || !token) {
-    return NextResponse.json(
-      {
-        success: false,
-        message: "Server configuration is missing."
-      },
-      { status: 503 }
-    );
-  }
-
   try {
-    const response = await fetch(
-      `${baseUrl}/pairing/status`,
-      {
-        headers: {
-          "x-pairing-token": token
-        },
-        cache: "no-store"
-      }
-    );
-
-    const data = await response.json();
-
-    return NextResponse.json(
-      data,
-      {
-        status: response.status,
-        headers: {
-          "Cache-Control": "no-store"
-        }
-      }
-    );
-
-  } catch {
-    return NextResponse.json(
-      {
-        success: false,
-        message: "Cannot reach the WhatsApp bot."
-      },
-      { status: 502 }
-    );
+    const db = requireSupabase();
+    const { data, error } = await db.from("jarvis_pairing_state").select("pairing_id,status,qr_data,pairing_code,account_jid,error_message,updated_at").eq("id", 1).maybeSingle();
+    if (error) throw new Error(error.message);
+    return NextResponse.json({ success: true, ...(data || { status: "idle" }), connected: data?.status === "connected", account: data?.account_jid || null }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    return NextResponse.json({ success: false, message: error instanceof Error ? error.message : "Could not read pairing status." }, { status: 503 });
   }
 }
