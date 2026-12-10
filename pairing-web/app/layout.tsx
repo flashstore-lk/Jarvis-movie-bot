@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "JARVIS WhatsApp Pairing",
-  description: "Secure WhatsApp linking for JARVIS Bot"
+  title: "J.A.R.V.I.S. Movie Console",
+  description: "Private CineSubz movie search and WhatsApp delivery console"
 };
 
 export default function RootLayout({

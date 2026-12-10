@@ -1,400 +1,162 @@
-
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 
-type BotStatus = {
-  connected?: boolean;
-  account?: string | null;
+type Movie = {
+  id: string; title: string; year?: number; overview?: string; rating?: string;
+  posterUrl?: string; sourceUrl?: string; sourceBadge?: string;
 };
+type Quality = { label: string; url: string };
+type Destination = { id: string; label: string; wa_jid: string; is_default: boolean };
+type Job = { job_id: string; title: string; quality: string; wa_jid: string; status: string; progress: number; progress_message: string; error_message?: string | null; created_at: string };
+type Pairing = { status?: string; qr_data?: string | null; pairing_code?: string | null; account_jid?: string | null; error_message?: string | null; connected?: boolean };
 
-type ApiResponse = {
-  success?: boolean;
-  message?: string;
-  qr?: string;
-  code?: string;
-  connected?: boolean;
-  account?: string | null;
-};
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, cache: "no-store", headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
+  const data = await response.json();
+  if (!response.ok || data.success === false) throw new Error(data.message || `Request failed (${response.status})`);
+  return data as T;
+}
 
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
+function qualityKey(label: string): string | null {
+  const match = label.match(/(?:^|\D)(360|480|720|1080)\s*p?(?:\D|$)/i);
+  return match ? `${match[1]}p` : null;
+}
 
 export default function Home() {
-  const [phoneNumber, setPhoneNumber] = useState("");
-  const [qr, setQr] = useState("");
-  const [pairingCode, setPairingCode] = useState("");
-  const [status, setStatus] = useState<BotStatus>({});
+  const [query, setQuery] = useState("");
+  const [movies, setMovies] = useState<Movie[]>([]);
+  const [selected, setSelected] = useState<Movie | null>(null);
+  const [qualities, setQualities] = useState<Quality[]>([]);
+  const [quality, setQuality] = useState("");
+  const [destinations, setDestinations] = useState<Destination[]>([]);
+  const [destination, setDestination] = useState("");
+  const [newLabel, setNewLabel] = useState("");
+  const [newJid, setNewJid] = useState("");
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [pairing, setPairing] = useState<Pairing>({ status: "idle" });
+  const [phone, setPhone] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
 
-  const refreshStatus = useCallback(async () => {
+  const refreshPairing = useCallback(async () => {
+    try { setPairing(await jsonFetch<Pairing>("/api/pairing/status")); } catch { /* transient polling error */ }
+  }, []);
+  const refreshJobs = useCallback(async () => {
+    try { const data = await jsonFetch<{ jobs: Job[] }>("/api/jobs"); setJobs(data.jobs || []); } catch { /* transient polling error */ }
+  }, []);
+  const refreshDestinations = useCallback(async () => {
     try {
-      const response = await fetch("/api/pairing/status", {
-        method: "GET",
-        cache: "no-store",
-        headers: {
-          Accept: "application/json",
-        },
-      });
-
-      if (!response.ok) return;
-
-      const data: ApiResponse = await response.json();
-
-      if (data.success) {
-        setStatus({
-          connected: Boolean(data.connected),
-          account: data.account ?? null,
-        });
-
-        if (data.connected) {
-          setQr("");
-          setPairingCode("");
-          setMessage("WhatsApp successfully connected.");
-        }
-      }
-    } catch {
-      // Retry on the next status refresh.
-    }
+      const data = await jsonFetch<{ destinations: Destination[] }>("/api/settings/destinations");
+      setDestinations(data.destinations || []);
+      const preferred = data.destinations?.find((item) => item.is_default) || data.destinations?.[0];
+      if (preferred) setDestination((current) => current || preferred.wa_jid);
+    } catch { /* settings may not be configured yet */ }
   }, []);
 
   useEffect(() => {
-    void refreshStatus();
-
-    const timer = window.setInterval(() => {
-      void refreshStatus();
-    }, 4000);
-
+    void refreshPairing(); void refreshJobs(); void refreshDestinations();
+    const timer = window.setInterval(() => { void refreshPairing(); void refreshJobs(); }, 4000);
     return () => window.clearInterval(timer);
-  }, [refreshStatus]);
+  }, [refreshPairing, refreshJobs, refreshDestinations]);
 
-  async function getQrCode() {
-    if (busy) return;
+  const availableQualities = useMemo(() => qualities.map((item) => ({ ...item, key: qualityKey(item.label) })).filter((item): item is Quality & { key: string } => Boolean(item.key)), [qualities]);
 
-    setBusy(true);
-    setMessage("");
-    setPairingCode("");
-    setQr("");
-
-    try {
-      let lastMessage = "QR is not ready yet.";
-      let receivedQr = "";
-
-      // Wait up to approximately 30 seconds for Railway.
-      for (let attempt = 0; attempt < 20; attempt++) {
-        const response = await fetch("/api/pairing/qr", {
-          method: "GET",
-          cache: "no-store",
-          headers: {
-            Accept: "application/json",
-          },
-        });
-
-        const data: ApiResponse = await response.json();
-
-        if (response.ok && data.success && data.qr) {
-          receivedQr = data.qr;
-          break;
-        }
-
-        lastMessage = data.message || lastMessage;
-
-        // These errors are not temporary.
-        if (
-          response.status === 400 ||
-          response.status === 401 ||
-          response.status === 403
-        ) {
-          break;
-        }
-
-        // Retry while the QR is being generated.
-        if (
-          response.status === 409 ||
-          response.status === 502 ||
-          response.status === 503
-        ) {
-          if (attempt < 19) {
-            await sleep(1500);
-            continue;
-          }
-        }
-
-        // Stop on other unexpected responses.
-        if (
-          response.status !== 409 &&
-          response.status !== 502 &&
-          response.status !== 503
-        ) {
-          break;
-        }
-      }
-
-      if (receivedQr) {
-        setQr(receivedQr);
-        setMessage("Open WhatsApp and scan this QR code.");
-      } else {
-        setMessage(lastMessage);
-      }
-    } catch {
-      setMessage(
-        "Could not reach the bot. Please try again."
-      );
-    } finally {
-      setBusy(false);
-    }
+  async function searchMovies(event: FormEvent) {
+    event.preventDefault(); setError(""); setNotice(""); setBusy(true); setSelected(null); setQualities([]); setQuality("");
+    try { const data = await jsonFetch<{ movies: Movie[] }>(`/api/movies/search?q=${encodeURIComponent(query.trim())}`); setMovies(data.movies || []); if (!data.movies?.length) setNotice("No CineSubz movie results found."); }
+    catch (e) { setError(e instanceof Error ? e.message : "Search failed."); }
+    finally { setBusy(false); }
   }
 
-  async function getPairingCode() {
-    if (busy) return;
+  async function openMovie(movie: Movie) {
+    setSelected(movie); setQualities([]); setQuality(""); setError(""); setBusy(true);
+    try { const data = await jsonFetch<{ movie: Movie; qualities: Quality[] }>(`/api/movies/details?url=${encodeURIComponent(movie.sourceUrl || movie.id)}`); setSelected(data.movie || movie); setQualities(data.qualities || []); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not load movie qualities."); }
+    finally { setBusy(false); }
+  }
 
-    const cleanNumber = phoneNumber.replace(/\D/g, "");
+  async function addDestination(event: FormEvent) {
+    event.preventDefault(); setError(""); setBusy(true);
+    try { await jsonFetch("/api/settings/destinations", { method: "POST", body: JSON.stringify({ label: newLabel, waJid: newJid, isDefault: destinations.length === 0 }) }); setNewLabel(""); setNewJid(""); await refreshDestinations(); setNotice("WhatsApp destination saved."); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not save destination."); }
+    finally { setBusy(false); }
+  }
 
-    if (!/^\d{8,15}$/.test(cleanNumber)) {
-      setMessage(
-        "Enter your phone number with country code."
-      );
-      return;
-    }
+  async function makeDefaultDestination(item: Destination) {
+    setBusy(true); setError("");
+    try { await jsonFetch("/api/settings/destinations", { method: "POST", body: JSON.stringify({ label: item.label, waJid: item.wa_jid, isDefault: true }) }); await refreshDestinations(); setNotice(`${item.label} is now the default destination.`); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not update destination."); }
+    finally { setBusy(false); }
+  }
 
-    setBusy(true);
-    setMessage("");
-    setQr("");
-    setPairingCode("");
+  async function removeDestination(item: Destination) {
+    if (!window.confirm(`Remove ${item.label}?`)) return;
+    setBusy(true); setError("");
+    try { await jsonFetch(`/api/settings/destinations?id=${encodeURIComponent(item.id)}`, { method: "DELETE" }); if (destination === item.wa_jid) setDestination(""); await refreshDestinations(); setNotice("Destination removed."); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not remove destination."); }
+    finally { setBusy(false); }
+  }
 
+  async function sendMovie() {
+    if (!selected || !quality || !destination) return;
+    const chosen = availableQualities.find((item) => item.key === quality);
+    if (!chosen) return;
+    setBusy(true); setError(""); setNotice("");
     try {
-      const response = await fetch("/api/pairing/code", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        cache: "no-store",
-        body: JSON.stringify({
-          phoneNumber: cleanNumber,
-        }),
-      });
+      const data = await jsonFetch<{ jobId: string }>("/api/jobs", { method: "POST", body: JSON.stringify({ title: selected.title, movieUrl: selected.sourceUrl || selected.id, resolverUrl: chosen.url, quality, targetJid: destination }) });
+      setNotice(`Movie added to delivery queue. Job ID: ${data.jobId}`); await refreshJobs();
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not queue movie."); }
+    finally { setBusy(false); }
+  }
 
-      const data: ApiResponse = await response.json();
-
-      if (!response.ok || !data.success || !data.code) {
-        throw new Error(
-          data.message || "Could not generate pairing code."
-        );
-      }
-
-      setPairingCode(data.code);
-      setMessage(
-        "Enter this code in WhatsApp on your phone."
-      );
-    } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Something went wrong."
-      );
-    } finally {
-      setBusy(false);
-    }
+  async function startQrPairing() {
+    setBusy(true); setError(""); setNotice("");
+    try { await jsonFetch("/api/pairing/start", { method: "POST", body: "{}" }); setNotice("Pairing workflow started. QR will appear here when ready."); await refreshPairing(); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not start pairing."); }
+    finally { setBusy(false); }
+  }
+  async function startCodePairing(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError("");
+    try { await jsonFetch("/api/pairing/code", { method: "POST", body: JSON.stringify({ phoneNumber: phone }) }); setNotice("Pairing code request started. Keep this page open."); await refreshPairing(); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not request pairing code."); }
+    finally { setBusy(false); }
   }
 
   return (
-    <main className="page">
-      <div className="background-glow" />
+    <main className="dashboard-page">
+      <div className="ambient ambient-one" /><div className="ambient ambient-two" />
+      <header className="topbar">
+        <div className="brand"><div className="brand-icon">J</div><div><p className="eyebrow">PRIVATE MEDIA DELIVERY CONSOLE</p><h1>J.A.R.V.I.S.</h1></div></div>
+        <div className={`connection-pill ${pairing.connected ? "online" : "offline"}`}><span />{pairing.connected ? "WHATSAPP PAIRED" : "WHATSAPP NOT PAIRED"}</div>
+      </header>
 
-      <section className="panel">
-        <div className="brand">
-          <div className="brand-icon">J</div>
+      <section className="welcome"><div><p className="eyebrow">CONTROL CENTER / 01</p><h2>Your movie delivery workspace.</h2><p>Search CineSubz, select a quality, choose a WhatsApp destination, and track delivery from one place.</p></div><div className="welcome-mark">J<span>•</span></div></section>
+      {(notice || error) && <div className={`notice ${error ? "error" : "success"}`}>{error || notice}</div>}
 
-          <div>
-            <p className="eyebrow">WHATSAPP CONNECTION</p>
-            <h1>J.A.R.V.I.S.</h1>
-          </div>
+      <section className="panel pairing-panel">
+        <div className="section-heading"><div><p className="eyebrow">01 / ACCOUNT LINK</p><h3>WhatsApp pairing</h3></div><span className={`status-tag ${pairing.connected ? "good" : "muted"}`}>{pairing.status || "idle"}</span></div>
+        <div className="pairing-content">
+          <div className="qr-stage">{pairing.qr_data ? <QRCodeSVG value={pairing.qr_data} size={190} bgColor="#ffffff" fgColor="#06101b" level="M" /> : <div className="qr-placeholder">{pairing.connected ? "✓" : "QR"}<small>{pairing.connected ? "LINKED" : "QR WILL APPEAR HERE"}</small></div>}</div>
+          <div className="pairing-actions"><p>{pairing.connected ? `Paired account: ${pairing.account_jid || "WhatsApp account"}` : "Link your WhatsApp account once. The encrypted session is stored in Supabase for future delivery runs."}</p><button className="primary-button" onClick={startQrPairing} disabled={busy}>{pairing.connected ? "Reconnect / re-pair WhatsApp" : "Generate pairing QR"}</button><form onSubmit={startCodePairing} className="inline-form"><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone number with country code" inputMode="numeric" /><button className="secondary-button" disabled={busy}>Request code</button></form>{pairing.pairing_code && <div className="pairing-code">{pairing.pairing_code}</div>}{pairing.error_message && <p className="inline-error">{pairing.error_message}</p>}</div>
         </div>
-
-        <p className="subtitle">
-          Securely link your WhatsApp account
-          to your JARVIS Bot.
-        </p>
-
-        <div className="status-card">
-          <span
-            className={
-              status.connected
-                ? "status-dot online"
-                : "status-dot offline"
-            }
-          />
-
-          <div>
-            <strong>
-              {status.connected
-                ? "WhatsApp Connected"
-                : "Waiting for connection"}
-            </strong>
-
-            <p>
-              {status.connected
-                ? "Your bot is online."
-                : "Choose a linking method below."}
-            </p>
-          </div>
-
-          <span className="status-label">
-            {status.connected ? "ONLINE" : "OFFLINE"}
-          </span>
-        </div>
-
-        {!status.connected && (
-          <>
-            <div className="section-heading">
-              <span>01</span>
-
-              <div>
-                <h2>Enter phone number</h2>
-                <p>
-                  Include your country code.
-                  Example: 94771234567
-                </p>
-              </div>
-            </div>
-
-            <label htmlFor="phone">
-              WHATSAPP PHONE NUMBER
-            </label>
-
-            <input
-              id="phone"
-              type="tel"
-              inputMode="numeric"
-              autoComplete="tel"
-              placeholder="94771234567"
-              value={phoneNumber}
-              onChange={(event) =>
-                setPhoneNumber(event.target.value)
-              }
-              disabled={busy}
-            />
-
-            <div className="section-heading second">
-              <span>02</span>
-
-              <div>
-                <h2>Choose linking method</h2>
-                <p>
-                  Use either QR or Pairing Code.
-                </p>
-              </div>
-            </div>
-
-            <div className="actions">
-              <button
-                className="secondary-button"
-                onClick={getQrCode}
-                disabled={busy}
-                type="button"
-              >
-                {busy ? "Please wait..." : "Get QR Code"}
-              </button>
-
-              <button
-                className="primary-button"
-                onClick={getPairingCode}
-                disabled={busy}
-                type="button"
-              >
-                {busy ? "Please wait..." : "Get Pairing Code"}
-              </button>
-            </div>
-
-            {qr && (
-              <div className="result-card">
-                <h3>Scan QR Code</h3>
-
-                <p>
-                  Open WhatsApp → Linked Devices
-                  → Link a Device.
-                </p>
-
-                <div className="qr-frame">
-                  <QRCodeSVG
-                    value={qr}
-                    size={230}
-                    level="M"
-                    includeMargin
-                  />
-                </div>
-
-                <p className="small-note">
-                  Use the latest QR code. It may expire
-                  and refresh automatically on the bot.
-                </p>
-              </div>
-            )}
-
-            {pairingCode && (
-              <div className="result-card">
-                <h3>Your Pairing Code</h3>
-
-                <div className="pairing-code">
-                  {pairingCode}
-                </div>
-
-                <p>
-                  On your phone, open WhatsApp →
-                  Linked Devices → Link a Device →
-                  Link with phone number instead.
-                </p>
-
-                <p className="small-note">
-                  Enter the displayed code in WhatsApp.
-                  Do not share it with anyone.
-                </p>
-              </div>
-            )}
-          </>
-        )}
-
-        {status.connected && (
-          <div className="connected-card">
-            <div className="success-icon">✓</div>
-
-            <h2>Connection complete</h2>
-
-            <p>
-              JARVIS is now connected to WhatsApp.
-            </p>
-
-            {status.account && (
-              <p className="small-note">
-                Connected account: {status.account}
-              </p>
-            )}
-          </div>
-        )}
-
-        {message && (
-          <div className="message" role="status">
-            {message}
-          </div>
-        )}
-
-        <div className="security-note">
-          <span>🔒</span>
-
-          <p>
-            Keep your QR code and pairing code private.
-            Anyone who obtains them may be able to link
-            a device to your WhatsApp account.
-          </p>
-        </div>
-
-        <footer>
-          JARVIS MOVIE BOT <span>•</span> SECURE LINKING
-        </footer>
       </section>
+
+      <div className="main-grid">
+        <section className="panel movie-panel">
+          <div className="section-heading"><div><p className="eyebrow">02 / CINESUBZ LIBRARY</p><h3>Find a movie</h3></div><span className="muted-label">MOVIES ONLY</span></div>
+          <form className="search-form" onSubmit={searchMovies}><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Movie name or IMDb ID (tt...)" /><button className="primary-button" disabled={busy || query.trim().length < 2}>{busy ? "Please wait…" : "Search"}</button></form>
+          {movies.length > 0 && <div className="movie-results">{movies.map((movie) => <button key={movie.id} className={`movie-result ${selected?.id === movie.id ? "selected" : ""}`} onClick={() => void openMovie(movie)}><div className="poster">{movie.posterUrl ? <img src={movie.posterUrl} alt="" /> : <span>J</span>}</div><div className="movie-copy"><strong>{movie.title}</strong><small>{movie.year || "Year unavailable"}{movie.rating ? ` · ★ ${movie.rating}` : ""}</small><span>View qualities</span></div><b>›</b></button>)}</div>}
+          {selected && <div className="selected-movie"><div className="selected-title"><div><p className="eyebrow">SELECTED MOVIE</p><h4>{selected.title}</h4><small className="selected-meta">{selected.year || "Year unavailable"}{selected.rating ? ` · Rating ${selected.rating}` : ""}{selected.ageRating ? ` · ${selected.ageRating}` : ""}</small></div><button className="text-button" onClick={() => { setSelected(null); setQualities([]); }}>Clear</button></div>{selected.overview && <p className="movie-overview">{selected.overview}</p>}<div className="quality-grid">{["360p", "480p", "720p", "1080p"].map((item) => <button key={item} className={`quality-option ${quality === item ? "active" : ""}`} disabled={!availableQualities.some((option) => option.key === item)} onClick={() => setQuality(item)}>{item}<small>{availableQualities.some((option) => option.key === item) ? "Available" : "Unavailable"}</small></button>)}</div><label className="field-label">DELIVERY DESTINATION</label><select value={destination} onChange={(e) => setDestination(e.target.value)}><option value="">Choose a WhatsApp chat or group</option>{destinations.map((item) => <option key={item.id} value={item.wa_jid}>{item.label}{item.is_default ? " · Default" : ""}</option>)}</select><button className="primary-button full-button" onClick={sendMovie} disabled={busy || !quality || !destination || !availableQualities.some((option) => option.key === quality)}>Confirm & send to WhatsApp</button></div>}
+        </section>
+
+        <section className="panel destinations-panel"><div className="section-heading"><div><p className="eyebrow">03 / DELIVERY TARGETS</p><h3>Destinations</h3></div></div><p className="panel-hint">Save your private chat or group JID. One destination can be selected for each movie job.</p><div className="destination-list">{destinations.map((item) => <div className="destination-item" key={item.id}><div><strong>{item.label}</strong><small>{item.wa_jid}</small></div><div className="destination-actions">{item.is_default ? <span className="status-tag good">DEFAULT</span> : <button className="text-button" onClick={() => void makeDefaultDestination(item)} disabled={busy}>Set default</button>}<button className="text-button danger-text" onClick={() => void removeDestination(item)} disabled={busy}>Remove</button></div></div>)}</div><form className="destination-form" onSubmit={addDestination}><label className="field-label">ADD DESTINATION</label><input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} placeholder="Label (e.g. My private chat)" required /><input value={newJid} onChange={(e) => setNewJid(e.target.value)} placeholder="WhatsApp JID" required /><button className="secondary-button" disabled={busy}>Save destination</button></form></section>
+      </div>
+
+      <section className="panel history-panel"><div className="section-heading"><div><p className="eyebrow">04 / WORKFLOW ACTIVITY</p><h3>Delivery history</h3></div><button className="text-button" onClick={() => void refreshJobs()}>Refresh</button></div>{jobs.length === 0 ? <div className="empty-state">No movie delivery jobs yet.</div> : <div className="job-list">{jobs.map((job) => <div className="job-row" key={job.job_id}><div className="job-main"><strong>{job.title}</strong><small>{job.quality} · {job.wa_jid} · {new Date(job.created_at).toLocaleString()}</small><div className="progress-track"><span style={{ width: `${job.progress || 0}%` }} /></div><small>{job.progress_message || job.status}</small>{job.error_message && <small className="inline-error">{job.error_message}</small>}</div><span className={`job-status ${job.status}`}>{job.status}</span></div>)}</div>}</section>
+      <footer>J.A.R.V.I.S. · PRIVATE WORKSPACE · SESSION DATA ENCRYPTED AT REST</footer>
     </main>
   );
 }
