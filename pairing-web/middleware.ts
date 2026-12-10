@@ -20,7 +20,7 @@ export function middleware(request: NextRequest) {
       {
         status: 401,
         headers: {
-          "WWW-Authenticate": 'Basic realm="JARVIS Pairing"'
+          "WWW-Authenticate": 'Basic realm="JARVIS Private Console"'
         }
       }
     );
@@ -46,7 +46,7 @@ export function middleware(request: NextRequest) {
         {
           status: 401,
           headers: {
-            "WWW-Authenticate": 'Basic realm="JARVIS Pairing"'
+            "WWW-Authenticate": 'Basic realm="JARVIS Private Console"'
           }
         }
       );
