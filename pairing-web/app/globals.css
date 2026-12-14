@@ -27,3 +27,24 @@
 .jcs-save{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
 .jcs-status{margin:0;color:#8debc0;font-size:11px;line-height:1.5}
 @media(max-width:560px){.jcs-toolbar{align-items:stretch;flex-direction:column}.jcs-toolbar .secondary-button{width:100%}.jcs-save{grid-template-columns:1fr}.jcs-chat{align-items:flex-start;flex-direction:column}.jcs-supported,.jcs-unsupported{text-align:left;max-width:none}}
+
+.review-actions {
+  display: flex;
+  gap: 8px;
+  margin-right: 10px;
+}
+
+.review-actions button {
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.job-status.pending_review {
+  color: #e7c17a;
+  border-color: #69552a;
+}
+
+.job-status.rejected {
+  color: #ff8f9e;
+  border-color: #7d3341;
+}

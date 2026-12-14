@@ -44,6 +44,7 @@ type Job = {
   progress: number;
   progress_message: string;
   error_message?: string | null;
+  review_reason?: string | null;
   created_at: string;
 };
 
@@ -337,7 +338,10 @@ export default function Home() {
     setNotice("");
 
     try {
-      const data = await jsonFetch<{ jobId: string }>(
+      const data = await jsonFetch<{
+        jobId: string;
+        needsReview?: boolean;
+      }>(
         "/api/jobs",
         {
           method: "POST",
@@ -352,7 +356,9 @@ export default function Home() {
       );
 
       setNotice(
-        `Movie added to delivery queue. Job ID: ${data.jobId}`
+        data.needsReview
+          ? `Age-rated title: waiting for admin approval. Job ID: ${data.jobId}`
+          : `Movie added to delivery queue. Job ID: ${data.jobId}`
       );
 
       await refreshJobs();
@@ -361,6 +367,39 @@ export default function Home() {
         e instanceof Error
           ? e.message
           : "Could not queue movie."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Admin decision for an age-rated title waiting for review
+  async function reviewJob(
+    jobId: string,
+    decision: "approve" | "reject"
+  ) {
+    const adminKey = window.prompt("Admin key");
+
+    if (!adminKey) return;
+
+    setBusy(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const data = await jsonFetch<{ message?: string }>(
+        "/api/jobs/review",
+        {
+          method: "POST",
+          body: JSON.stringify({ jobId, decision, adminKey }),
+        }
+      );
+
+      setNotice(data.message || "Review saved.");
+      await refreshJobs();
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Review failed."
       );
     } finally {
       setBusy(false);
@@ -908,10 +947,35 @@ export default function Home() {
                   )}
                 </div>
 
+                {job.status === "pending_review" && (
+                  <div className="review-actions">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        reviewJob(job.job_id, "approve")
+                      }
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        reviewJob(job.job_id, "reject")
+                      }
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+
                 <span
                   className={`job-status ${job.status}`}
                 >
-                  {job.status}
+                  {job.status === "pending_review"
+                    ? "needs approval"
+                    : job.status}
                 </span>
               </div>
             ))}
