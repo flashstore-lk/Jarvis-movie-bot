@@ -157,6 +157,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Age-rated titles wait for an admin decision instead of being queued.
+    const reviewRequired = await mediaProvider.requiresReview(
+      movieUrl.toString()
+    );
+
     jobId = randomUUID();
 
     const { error: insertError } = await db
@@ -169,14 +174,31 @@ export async function POST(request: NextRequest) {
         quality,
         wa_jid: targetJid,
         requested_by: "website-owner",
-        status: "queued",
+        status: reviewRequired ? "pending_review" : "queued",
+        review_reason: reviewRequired ? "age-rated title" : null,
         progress: 0,
-        progress_message: "Waiting in queue"
+        progress_message: reviewRequired
+          ? "Waiting for admin approval"
+          : "Waiting in queue"
       });
 
     if (insertError) {
       throw new Error(
         `Could not create delivery job: ${insertError.message}`
+      );
+    }
+
+    if (reviewRequired) {
+      return NextResponse.json(
+        {
+          success: true,
+          jobId,
+          queued: false,
+          needsReview: true,
+          message:
+            "This title is age-rated, so it is waiting for admin approval before delivery."
+        },
+        { status: 202 }
       );
     }
 
@@ -288,7 +310,7 @@ export async function GET() {
     const { data, error } = await db
       .from("download_jobs")
       .select(
-        "job_id,title,quality,wa_jid,status,progress,progress_message,error_message,created_at,updated_at"
+        "job_id,title,quality,wa_jid,status,progress,progress_message,error_message,review_reason,created_at,updated_at"
       )
       .order("created_at", { ascending: false })
       .limit(50);
