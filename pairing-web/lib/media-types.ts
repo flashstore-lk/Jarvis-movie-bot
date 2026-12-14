@@ -6,6 +6,7 @@ export interface MovieResult {
   overview?: string;
   rating?: string;
   ageRating?: string;
+  needsReview?: boolean;
   sourceBadge?: string;
   sourceProvider?: "cinesubz";
   sourceUrl?: string;

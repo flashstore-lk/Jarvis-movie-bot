@@ -40,8 +40,12 @@ function numericRating(value: unknown): string | undefined {
   return match ? match[0] : undefined;
 }
 
-function isAdult(value: JsonRecord): boolean {
-  if (value.adult === true) return true;
+type ContentFlag = "blocked" | "review" | "none";
+
+// "blocked": explicit adult-only material. Never queued, even with approval.
+// "review": age-rated titles (18+/R18/NC-17). Queued only after admin approval.
+function contentFlag(value: JsonRecord): ContentFlag {
+  if (value.adult === true) return "blocked";
 
   const genres = Array.isArray(value.genres)
     ? value.genres.map(entry =>
@@ -64,7 +68,23 @@ function isAdult(value: JsonRecord): boolean {
     .filter(Boolean)
     .join(" ");
 
-  return /(?:\badult\b|\b18\s*\+|\b18\s*plus\b|\bxxx\b|\br18\+?(?=\W|$)|\bnc[- ]?17\b|\berotic\b|\bporn(?:ographic)?\b)/i.test(labels);
+  if (/(?:\badult\b|\bxxx\b|\berotic\b|\bporn(?:ographic)?\b)/i.test(labels)) {
+    return "blocked";
+  }
+
+  if (/(?:\b18\s*\+|\b18\s*plus\b|\br18\+?(?=\W|$)|\bnc[- ]?17\b)/i.test(labels)) {
+    return "review";
+  }
+
+  return "none";
+}
+
+function isAdult(value: JsonRecord): boolean {
+  return contentFlag(value) === "blocked";
+}
+
+function needsReview(...values: JsonRecord[]): boolean {
+  return values.some(value => contentFlag(value) === "review");
 }
 
 function isCineSubzMovieUrl(value: string): boolean {
@@ -246,6 +266,7 @@ function mapCineSubzSearchItem(
     year: Number(item.year) || yearFromTitle(title),
     rating: numericRating(item.rating),
     sourceBadge: badge || undefined,
+    needsReview: needsReview(item) || undefined,
     posterUrl: asString(item.image) || undefined,
     sourceUrl,
     sourceProvider: "cinesubz",
@@ -323,6 +344,7 @@ function mapCineSubzInfo(
     ),
     cast,
     subtitleBy: asString(info.subtitleBy) || undefined,
+    needsReview: needsReview(root, info) || undefined,
     downloadLinks
   };
 }
@@ -342,6 +364,17 @@ export const mediaProvider = {
     if (!isCineSubzMovieUrl(movieUrl)) return null;
     const response = await cinesubzRequest<unknown>("info", { url: movieUrl });
     return mapCineSubzInfo(response, movieUrl);
+  },
+
+  // True when the title is age-rated and must be approved by an admin
+  // before it can be queued for delivery.
+  async requiresReview(movieUrl: string): Promise<boolean> {
+    if (!isCineSubzMovieUrl(movieUrl)) return false;
+    const response = await cinesubzRequest<unknown>("info", { url: movieUrl });
+    const root = asRecord(response);
+    const data = asRecord(root.data);
+    const info = Object.keys(data).length ? data : root;
+    return needsReview(root, info);
   },
 
   async getAuthorizedLinks(movieUrl: string): Promise<Array<{ label: string; url: string }>> {
